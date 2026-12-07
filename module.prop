@@ -1,0 +1,6 @@
+id=docker4android
+name=Docker4Android
+version=1.0.0
+versionCode=10000
+author=docker4android (integrates lkm4ctr by cyanmint)
+description=Root-only KernelSU/Magisk module. Auto-loads lkm4ctr (real user/pid/ipc/net namespaces) and prepares host Docker bridge networking (forwarding + NAT + policy route) so Docker and other container runtimes work on stock arm64 Android GKI kernels -- no kernel rebuild. Keeps netd's eBPF firewall intact.
