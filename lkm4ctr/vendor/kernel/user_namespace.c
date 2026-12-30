@@ -53,6 +53,17 @@
 #include "../include/uapi/vendor_kernel.h"
 #include "../../glue/lkm4ctr_log.h"
 
+/*
+ * With CONFIG_USER_NS=n the kernel's seq_user_ns() is compiled to return
+ * init_user_ns unconditionally, which breaks the seq_ns checks and map
+ * display for nested vendored user namespaces.  Read the opener's creds
+ * directly, exactly as the CONFIG_USER_NS=y implementation does.
+ */
+static inline struct user_namespace *vns_seq_user_ns(struct seq_file *seq)
+{
+	return seq->file->f_cred->user_ns;
+}
+
 #define VNS_USER_NS_HASH_BITS 8
 
 struct vns_user_ns_entry {
@@ -969,7 +980,7 @@ static int uid_m_show(struct seq_file *seq, void *v)
 	struct user_namespace *lower_ns;
 	uid_t lower;
 
-	lower_ns = seq_user_ns(seq);
+	lower_ns = vns_seq_user_ns(seq);
 	if ((lower_ns == ns) && lower_ns->parent)
 		lower_ns = lower_ns->parent;
 
@@ -990,7 +1001,7 @@ static int gid_m_show(struct seq_file *seq, void *v)
 	struct user_namespace *lower_ns;
 	gid_t lower;
 
-	lower_ns = seq_user_ns(seq);
+	lower_ns = vns_seq_user_ns(seq);
 	if ((lower_ns == ns) && lower_ns->parent)
 		lower_ns = lower_ns->parent;
 
@@ -1011,7 +1022,7 @@ static int projid_m_show(struct seq_file *seq, void *v)
 	struct user_namespace *lower_ns;
 	projid_t lower;
 
-	lower_ns = seq_user_ns(seq);
+	lower_ns = vns_seq_user_ns(seq);
 	if ((lower_ns == ns) && lower_ns->parent)
 		lower_ns = lower_ns->parent;
 
@@ -1477,7 +1488,7 @@ struct file *file, const char __user *buf,
 {
 	struct seq_file *seq = file->private_data;
 	struct user_namespace *ns = seq->private;
-	struct user_namespace *seq_ns = seq_user_ns(seq);
+	struct user_namespace *seq_ns = vns_seq_user_ns(seq);
 
 	if (!ns->parent)
 		return -EPERM;
@@ -1495,7 +1506,7 @@ struct file *file, const char __user *buf,
 {
 	struct seq_file *seq = file->private_data;
 	struct user_namespace *ns = seq->private;
-	struct user_namespace *seq_ns = seq_user_ns(seq);
+	struct user_namespace *seq_ns = vns_seq_user_ns(seq);
 
 	if (!ns->parent)
 		return -EPERM;
@@ -1513,7 +1524,7 @@ struct file *file, const char __user *buf,
 {
 	struct seq_file *seq = file->private_data;
 	struct user_namespace *ns = seq->private;
-	struct user_namespace *seq_ns = seq_user_ns(seq);
+	struct user_namespace *seq_ns = vns_seq_user_ns(seq);
 
 	if (!ns->parent)
 		return -EPERM;
