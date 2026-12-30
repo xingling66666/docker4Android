@@ -123,6 +123,7 @@ static struct user_namespace *vns_proc_init_user_ns_ops_target;
 static struct dentry *(*vns_real_proc_ns_dir_lookup)(struct inode *dir,
 						     struct dentry *dentry,
 						     unsigned int flags);
+static pid_t vns_resolve_ns_pid(const char *comp);
 
 static bool vns_proc_same_ns_dir(struct dentry *parent,
 				struct path *candidate)
@@ -422,6 +423,59 @@ static struct task_struct *vns_proc_ns_parent_task(struct dentry *parent)
 }
 
 /*
+ * Resolve the task owning a procfs namespace directory inode that predates
+ * this module's proc_pid_make_inode capture hook.  On KMIs older than 6.18
+ * the inode->pid identity is only recorded for inodes created after the hook
+ * is installed, so /proc/<pid>/ns inodes cached since boot (or opened before
+ * insmod) have no entry in vns_procfs_task_pids.  The directory's parent is
+ * the /proc/<pid> (or /proc/<pid>/task/<tid>) dentry, whose numeric name
+ * identifies the task; resolve it the same way procfs resolves numeric pid
+ * directories, so the pid namespace link also exists for init and any other
+ * process that was already running when the module loaded.
+ */
+static struct task_struct *vns_proc_ns_parent_dentry_task(
+	struct dentry *ns_dir_dentry)
+{
+	struct dentry *pid_dentry;
+	struct task_struct *task;
+	struct pid *pid;
+	const char *name;
+	const char *p;
+	pid_t nr;
+
+	if (!ns_dir_dentry)
+		return NULL;
+	pid_dentry = ns_dir_dentry->d_parent;
+	if (!pid_dentry || pid_dentry == ns_dir_dentry ||
+	    !pid_dentry->d_sb ||
+	    pid_dentry->d_sb->s_magic != PROC_SUPER_MAGIC)
+		return NULL;
+	name = pid_dentry->d_name.name;
+	if (!name || !*name)
+		return NULL;
+	/* self/thread-self aliases are handled by vns_proc_ns_parent_task(). */
+	for (p = name; *p; p++) {
+		if (!isdigit((unsigned char)*p))
+			return NULL;
+	}
+	nr = vns_resolve_ns_pid(name);
+	if (nr <= 0)
+		return NULL;
+	pid = find_get_pid(nr);
+	if (!pid)
+		return NULL;
+	task = get_pid_task(pid, PIDTYPE_PID);
+	put_pid(pid);
+	if (!task)
+		return NULL;
+	if (!pid_alive(task)) {
+		put_task_struct(task);
+		return NULL;
+	}
+	return task;
+}
+
+/*
  * CONFIG_PID_NS=n kernels still expose task_active_pid_ns(), but their
  * initial pid_namespace may have no ns_common ops because native procfs does
  * not publish the pid namespace link. nsfs unconditionally dereferences
@@ -641,6 +695,15 @@ static struct dentry *vendor_kernel_hook_proc_ns_dir_lookup(
 	if (!task)
 		/* Keep the late-loaded self/thread-self compatibility path. */
 		task = vns_proc_ns_parent_task(dentry->d_parent);
+	if (!task)
+		/*
+		 * The ns directory inode may have been created before the
+		 * module loaded and thus never captured in
+		 * vns_procfs_task_pids.  Recover the target task from the
+		 * /proc/<pid> parent dentry instead of failing until dcache
+		 * reclaim evicts the inode.
+		 */
+		task = vns_proc_ns_parent_dentry_task(dentry->d_parent);
 	if (!task)
 		return res;
 	candidate = kmalloc(sizeof(*candidate), GFP_KERNEL);
