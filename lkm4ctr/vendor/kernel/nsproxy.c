@@ -436,7 +436,7 @@ static __nocfi struct nsproxy *create_new_namespaces(unsigned long flags,
 		 * 恒返回 &init_user_ns），从而把 vendored ns 完全排除在真实
 		 * ucount 代码之外。
 		 */
-		new_nsp->net_ns = vns_copy_net_ns_fn(flags, vns_real_init_user_ns,
+		new_nsp->net_ns = vns_copy_net_ns_fn(flags, user_ns,
 						      tsk->nsproxy->net_ns);
 		if (IS_ERR(new_nsp->net_ns)) {
 			err = PTR_ERR(new_nsp->net_ns);

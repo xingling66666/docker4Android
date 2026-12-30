@@ -48,12 +48,10 @@ struct cgroup_namespace *__nocfi vns_copy_cgroup_ns(unsigned long flags,
 					struct user_namespace *user_ns,
 					struct cgroup_namespace *old_ns) /* [RENAME] */
 {
-	(void)user_ns;
-
 	if (vns_copy_cgroup_ns_fn) {
 		struct cgroup_namespace *ns;
 
-		ns = vns_copy_cgroup_ns_fn(flags, vns_real_init_user_ns, old_ns);
+		ns = vns_copy_cgroup_ns_fn(flags, user_ns, old_ns);
 		if (!IS_ERR(ns))
 			return ns;
 		/* 原生路径拒绝时退回共享旧 ns，保持与旧行为一致 */
