@@ -1,0 +1,48 @@
+name: Build lkm4ctr KMI module
+
+on:
+  workflow_dispatch:
+    inputs:
+      kmi:
+        description: 'KMI to build (must match a DDK kdir)'
+        required: false
+        default: 'android14-6.1'
+      ddk_release:
+        description: 'DDK image release tag'
+        required: false
+        default: '20260313'
+  push:
+    branches: [main]
+    paths:
+      - 'lkm4ctr/**'
+      - '.github/workflows/build-lkm4ctr-kmi.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/ylarod/ddk-min:${{ inputs.kmi || 'android14-6.1' }}-${{ inputs.ddk_release || '20260313' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Build lkm4ctr.ko
+        run: |
+          set -eux
+          KMI="${{ inputs.kmi || 'android14-6.1' }}"
+          KDIR="/opt/ddk/kdir/$KMI"
+          test -d "$KDIR"
+          make -C "$KDIR" M="$PWD/lkm4ctr/vendor" LKM4CTR_LOG_DMESG=y modules -j"$(nproc)"
+          mkdir -p out
+          cp lkm4ctr/vendor/lkm4ctr.ko "out/lkm4ctr-${KMI}-arm64.ko"
+          ls -la out
+
+      - name: Upload lkm4ctr.ko
+        uses: actions/upload-artifact@v7
+        with:
+          name: lkm4ctr-${{ inputs.kmi || 'android14-6.1' }}-arm64
+          path: out/*.ko
+          if-no-files-found: error
