@@ -1,6 +1,6 @@
 # Docker4Android
 
-**一个 root 模块（KernelSU / Magisk），装上就能在「原厂 arm64 Android GKI 内核」上跑 Docker / 容器——不用重编内核，也不用改手机防火墙。**
+**一个 root 模块（KernelSU / Magisk），装上就能在「原厂 arm64 Android GKI 内核」上直接跑 Docker / 容器，以及 [Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)——不用重编内核，也不用改手机防火墙。**
 
 它把两件事打包在了一起：
 
@@ -94,7 +94,7 @@ docker4android/
 
 ## 四、跑 Docker（需要一个 Linux 发行版）
 
-本模块只负责**内核能力 + 宿主网络**这两块「底座」。真正跑 `dockerd` 还需要一个 Linux 用户态环境（例如 Droidspaces / chroot 发行版 / 你自己搭的 Ubuntu）。
+本模块只负责**内核能力 + 宿主网络**这两块「底座」。真正跑 `dockerd` 还需要一个 Linux 用户态环境（例如 [Droidspaces](#五直接运行-droidspaces无需重编内核) / chroot 发行版 / 你自己搭的 Ubuntu）。
 
 进入你的 Ubuntu/Debian 环境（root），一键装好并配置 Docker：
 
@@ -116,7 +116,26 @@ docker run --rm alpine sh -c 'wget -qO- http://example.com | head -1'
 
 ---
 
-## 五、验证
+## 五、直接运行 Droidspaces（无需重编内核）
+
+除了 Docker，本模块补齐的 namespace 能力也足以让 **[Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS)** 直接在**原厂 GKI 内核**上运行，不需要按它的内核配置指南重编内核。
+
+Droidspaces 是一个类 LXC 的 Android/Linux 容器运行时，每个容器以 systemd / OpenRC 作为 PID 1 运行完整 Linux 发行版（Debian / Ubuntu / Alpine / Arch 等）。原厂内核通常缺少它需要的 namespace 选项，本模块在运行时把这些能力补上：
+
+- 缺失 `CONFIG_USER_NS` / `CONFIG_PID_NS` → lkm4ctr 提供真实可用的 USER / PID namespace（含嵌套 userns、`/proc/<pid>/ns/{pid,user,ipc}` 链接）
+- NET_NS / CGROUP_NS / IPC_NS / UTS_NS → 真实隔离，见 **§1.1**
+
+### 用法
+1. 安装本模块并重启（见「三、安装」）。
+2. 按 Droidspaces 官方说明安装 APK / 后端（[Releases](https://github.com/ravindu644/Droidspaces-OSS/releases)），并授予 root。
+3. 在 Droidspaces 里新建容器（Repository 选发行版 → 下载 → 安装）→ 启动。
+4. 容器使用 user namespace 时，请确保开启沙箱（Allow Sandboxing），否则默认 seccomp 会拦截 `CLONE_NEWUSER`。
+
+> 如果 Droidspaces 显示容器已启动但状态是 stopped，请使用 **v1.0.3 及以上**版本：它修复了模块加载前 `/proc/1/ns` 已被缓存导致 `/proc/1/ns/pid` 缺失的问题。
+
+---
+
+## 六、验证
 
 **容器能否出网：**
 ```sh
@@ -136,7 +155,7 @@ tail -n 20 /data/adb/docker4android/watchdog.log
 
 ---
 
-## 六、支持更多内核（KMI）
+## 七、支持更多内核（KMI）
 
 本包默认只内置了 **android14-6.1** 的 `.ko`。要支持别的 KMI：
 
@@ -149,7 +168,7 @@ tail -n 20 /data/adb/docker4android/watchdog.log
 
 ---
 
-## 七、卸载 / 回退
+## 八、卸载 / 回退
 
 - KernelSU 里禁用/卸载本模块 → 重启。
 - 宿主上的残留（如需手动清）：
@@ -162,7 +181,7 @@ tail -n 20 /data/adb/docker4android/watchdog.log
 
 ---
 
-## 八、已知限制 / 注意
+## 九、已知限制 / 注意
 
 - **必须允许沙箱（USER_NS）**：Droidspaces 等运行时要开启「Allow Sandboxing」，其默认 seccomp 会拦 `CLONE_NEWUSER`。
 - **仅 arm64 GKI**：只对列在 `supported_kmis.txt` 的内核生效。
@@ -172,17 +191,17 @@ tail -n 20 /data/adb/docker4android/watchdog.log
 
 ---
 
-## 九、常见问题
+## 十、常见问题
 
 - **`dockerd` 起不来 / 报 overlay2 相关错误**：Docker 默认存储驱动是 `overlay2`，部分 Android 的 /data 文件系统不支持。改用 `fuse-overlayfs`（bootstrap 脚本已装）或 `vfs`：
   ```json
   { "storage-driver": "fuse-overlayfs", "iptables": false, "ip6tables": false }
   ```
-- **容器还是不通**：先在**宿主**确认上面「五、验证」里那几条规则在；再 `tail /data/adb/docker4android/watchdog.log` 看看护有没有在跑。
+- **容器还是不通**：先在**宿主**确认上面「六、验证」里那几条规则在；再 `tail /data/adb/docker4android/watchdog.log` 看看护有没有在跑。
 - **`iptables` 是 nft 版导致看护报错**：Android 一般是 legacy。若你的 ROM 特殊，把 `docker-fwd.sh` 里的 `iptables` 换成 `iptables-legacy` 再打包。
-- **改了 `family`/KMI 不匹配**：`control.sh status` 会告诉你当前 KMI 与支持列表；不在列表就按「六」补 `.ko`。
+- **改了 `family`/KMI 不匹配**：`control.sh status` 会告诉你当前 KMI 与支持列表；不在列表就按「七」补 `.ko`。
 
-## 十、许可
+## 十一、许可
 
 本项目自有代码采用 **GNU Affero General Public License v3.0 or later（AGPL-3.0-or-later）**，完整文本见 [`LICENSE`](LICENSE)。
 
