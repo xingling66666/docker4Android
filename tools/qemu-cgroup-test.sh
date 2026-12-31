@@ -8,6 +8,7 @@ mount -t sysfs sysfs /sys 2>/dev/null
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
 mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null
 echo "CGCOMPAT: kernel=$(uname -r)"
+grep -E ' (cgroup_mutex|cgrp_dfl_root|cgroup_get_from_id|cgroup_get_from_fd|kallsyms_lookup_name)$' /proc/kallsyms 2>/dev/null | sed 's/^/CGCOMPAT_SYM: /'
 
 insmod /lkm4ctr.ko
 rc=$?
@@ -15,7 +16,7 @@ echo "CGCOMPAT: insmod rc=$rc"
 if [ $rc -ne 0 ]; then
   echo "CGCOMPAT_FAIL: insmod failed"
   poweroff -f
-  exit 1
+  while :; do sleep 3600; done
 fi
 sleep 1
 
@@ -82,3 +83,4 @@ echo "CGCOMPAT: t2 current=$(cat /sys/fs/cgroup/t2/pids.current 2>/dev/null) cpu
 
 echo "CGCOMPAT_DONE"
 poweroff -f
+while :; do sleep 3600; done

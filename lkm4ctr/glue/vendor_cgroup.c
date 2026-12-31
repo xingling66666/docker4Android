@@ -61,6 +61,7 @@
 #include <linux/string.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/mutex.h>
 #include <linux/hashtable.h>
 #include <linux/rcupdate.h>
 #include <linux/ktime.h>
@@ -184,6 +185,23 @@ static int (*vns_cg_subtree_control_show_real)(struct seq_file *seq,
 static ssize_t (*vns_cg_subtree_control_write_real)(struct kernfs_open_file *of,
 						    char *buf, size_t nbytes,
 						    loff_t off);
+
+/* Resolved at runtime because GKI trims these from the exported symbol table. */
+static unsigned long (*vns_kallsyms_lookup_name_real)(const char *name);
+static struct mutex *vns_cgroup_mutex;
+static struct cgroup_root *vns_cgrp_dfl_root;
+static struct cgroup *(*vns_cgroup_get_from_id_real)(u64 id);
+static struct cgroup *(*vns_cgroup_get_from_fd_real)(int fd);
+
+static void vns_cgroup_lock(void)
+{
+	mutex_lock(vns_cgroup_mutex);
+}
+
+static void vns_cgroup_unlock(void)
+{
+	mutex_unlock(vns_cgroup_mutex);
+}
 
 /* ---------------------------------------------------------------------- */
 /* Per-cgroup state helpers                                               */
@@ -454,13 +472,20 @@ static bool vns_cg_file_emulated(unsigned int id)
 /* CFS bandwidth emulation                                                */
 /* ---------------------------------------------------------------------- */
 
-static struct cgroup *vns_cgroup_get_id(u64 id)
+static unsigned long __nocfi vns_kallsyms_lookup(const char *name)
+{
+	if (!vns_kallsyms_lookup_name_real)
+		return 0;
+	return vns_kallsyms_lookup_name_real(name);
+}
+
+static struct cgroup *__nocfi vns_cgroup_get_id(u64 id)
 {
 	struct cgroup *cgrp;
 
-	if (!id)
+	if (!id || !vns_cgroup_get_from_id_real)
 		return NULL;
-	cgrp = cgroup_get_from_id(id);
+	cgrp = vns_cgroup_get_from_id_real(id);
 	if (IS_ERR_OR_NULL(cgrp))
 		return NULL;
 	return cgrp;
@@ -664,7 +689,7 @@ static void vns_cfs_work_fn(struct work_struct *work)
 	bool any_active = false;
 
 	now = ktime_get_ns();
-	cgroup_lock();
+	vns_cgroup_lock();
 	hash_for_each(vns_cg_tbl, bkt, st, node) {
 		bool active;
 
@@ -691,7 +716,7 @@ static void vns_cfs_work_fn(struct work_struct *work)
 			cgroup_put(cgrp);
 		}
 	}
-	cgroup_unlock();
+	vns_cgroup_unlock();
 
 	if (any_active)
 		schedule_delayed_work(&vns_cfs_work,
@@ -727,19 +752,19 @@ static ssize_t vns_cg_cpu_max_apply(struct cgroup *cgrp, const char *buf,
 	    (quota_ns < VNS_CFS_MIN_QUOTA_NS || quota_ns > VNS_CFS_MAX_QUOTA_NS))
 		return -EINVAL;
 
-	cgroup_lock();
+	vns_cgroup_lock();
 	spin_lock_irqsave(&vns_cg_lock, flags);
 	st = vns_cg_state_find_locked(cgrp);
 	if (!st) {
 		spin_unlock_irqrestore(&vns_cg_lock, flags);
-		cgroup_unlock();
+		vns_cgroup_unlock();
 		return -ENOENT;
 	}
 	if (n == 2) {
 		if (period_us > (unsigned long long)(VNS_CFS_MAX_PERIOD_NS /
 						     NSEC_PER_USEC)) {
 			spin_unlock_irqrestore(&vns_cg_lock, flags);
-			cgroup_unlock();
+			vns_cgroup_unlock();
 			return -EINVAL;
 		}
 		period_ns = (u64)period_us * NSEC_PER_USEC;
@@ -749,7 +774,7 @@ static ssize_t vns_cg_cpu_max_apply(struct cgroup *cgrp, const char *buf,
 	if (period_ns < VNS_CFS_MIN_PERIOD_NS ||
 	    period_ns > VNS_CFS_MAX_PERIOD_NS) {
 		spin_unlock_irqrestore(&vns_cg_lock, flags);
-		cgroup_unlock();
+		vns_cgroup_unlock();
 		return -EINVAL;
 	}
 
@@ -769,7 +794,7 @@ static ssize_t vns_cg_cpu_max_apply(struct cgroup *cgrp, const char *buf,
 
 	if (was_throttled)
 		vns_cgrp_throttle(cgrp, false);
-	cgroup_unlock();
+	vns_cgroup_unlock();
 
 	if (active)
 		mod_delayed_work(system_wq, &vns_cfs_work,
@@ -929,7 +954,7 @@ static void vns_pids_uncharge_id(u64 id)
 
 static bool vns_cg_is_dfl_root_child(struct kernfs_node *parent)
 {
-	struct kernfs_node *root_kn = READ_ONCE(cgrp_dfl_root.cgrp.kn);
+	struct kernfs_node *root_kn = READ_ONCE(vns_cgrp_dfl_root->cgrp.kn);
 	struct kernfs_node *cur = parent;
 	int depth;
 
@@ -954,7 +979,7 @@ static void __nocfi vns_cg_ensure_files(struct cgroup *cgrp,
 
 	if (!cgrp || !parent_kn || cgrp->kn != parent_kn)
 		return;
-	if (cgrp->root != &cgrp_dfl_root)
+	if (cgrp->root != vns_cgrp_dfl_root)
 		return;
 	if (!cgroup_parent(cgrp))
 		return;	/* root cgroup has no pids.max/cpu.max */
@@ -1031,7 +1056,7 @@ static int __nocfi vns_cg_controllers_show_hookfn(struct seq_file *seq,
 	if (!of->kn || !of->kn->parent)
 		return 0;
 	cgrp = of->kn->parent->priv;
-	if (!cgrp || cgrp->root != &cgrp_dfl_root)
+	if (!cgrp || cgrp->root != vns_cgrp_dfl_root)
 		return 0;
 	if (seq->count && seq->buf[seq->count - 1] == '\n')
 		seq->count--;
@@ -1061,7 +1086,7 @@ static int __nocfi vns_cg_subtree_control_show_hookfn(struct seq_file *seq,
 	if (!of->kn || !of->kn->parent)
 		return 0;
 	cgrp = of->kn->parent->priv;
-	if (!cgrp || cgrp->root != &cgrp_dfl_root)
+	if (!cgrp || cgrp->root != vns_cgrp_dfl_root)
 		return 0;
 
 	spin_lock_irqsave(&vns_cg_lock, flags);
@@ -1150,14 +1175,14 @@ vns_cg_subtree_control_write_hookfn(struct kernfs_open_file *of, char *buf,
 		struct vns_cg_state *st;
 		unsigned long flags;
 
-		cgroup_lock();
+		vns_cgroup_lock();
 		st = vns_cg_state_get_locked(cgrp, GFP_KERNEL);
 		if (st) {
 			spin_lock_irqsave(&vns_cg_lock, flags);
 			st->pids_subtree_control = pids_enable;
 			spin_unlock_irqrestore(&vns_cg_lock, flags);
 		}
-		cgroup_unlock();
+		vns_cgroup_unlock();
 	}
 	kfree(work);
 	kfree(out);
@@ -1175,8 +1200,8 @@ static int __nocfi vns_cg_can_fork_hookfn(struct task_struct *child,
 	if (!vns_pids_emulated)
 		return vns_cg_can_fork_real(child, kargs);
 
-	if (kargs->flags & CLONE_INTO_CGROUP) {
-		struct cgroup *c = cgroup_get_from_fd(kargs->cgroup);
+	if ((kargs->flags & CLONE_INTO_CGROUP) && vns_cgroup_get_from_fd_real) {
+		struct cgroup *c = vns_cgroup_get_from_fd_real(kargs->cgroup);
 
 		if (!IS_ERR_OR_NULL(c)) {
 			target = c;
@@ -1338,7 +1363,7 @@ static int __nocfi vns_cg_rmdir_hookfn(struct kernfs_node *kn)
 		unsigned long flags;
 		int bkt;
 
-		cgroup_lock();
+		vns_cgroup_lock();
 		spin_lock_irqsave(&vns_cg_lock, flags);
 		for (bkt = 0; bkt < HASH_SIZE(vns_cg_tbl); bkt++) {
 			hlist_for_each_entry_safe(st, hnode, &vns_cg_tbl[bkt],
@@ -1351,7 +1376,7 @@ static int __nocfi vns_cg_rmdir_hookfn(struct kernfs_node *kn)
 		}
 		spin_unlock_irqrestore(&vns_cg_lock, flags);
 		kfree(freed);
-		cgroup_unlock();
+		vns_cgroup_unlock();
 	}
 	return ret;
 }
@@ -1465,6 +1490,35 @@ int vns_cgroup_init(void)
 		     vns_pids_emulated ? "yes" : "native",
 		     vns_cfs_emulated ? "yes" : "native");
 
+	vns_kallsyms_lookup_name_real =
+		(void *)shadow_hook_resolve("kallsyms_lookup_name");
+	vns_cgroup_get_from_id_real =
+		(void *)shadow_hook_resolve("cgroup_get_from_id");
+	vns_cgroup_get_from_fd_real =
+		(void *)shadow_hook_resolve("cgroup_get_from_fd");
+	if (!vns_kallsyms_lookup_name_real || !vns_cgroup_get_from_id_real ||
+	    !vns_cgroup_get_from_fd_real) {
+		LKM4CTR_WARN(VNS_CG_TAG,
+			     "runtime cgroup helpers unresolved (kallsyms=%px get_id=%px get_fd=%px); disabling cgroup emulation",
+			     vns_kallsyms_lookup_name_real,
+			     vns_cgroup_get_from_id_real,
+			     vns_cgroup_get_from_fd_real);
+		vns_pids_emulated = false;
+		vns_cfs_emulated = false;
+		return 0;
+	}
+	vns_cgroup_mutex = (struct mutex *)vns_kallsyms_lookup("cgroup_mutex");
+	vns_cgrp_dfl_root = (struct cgroup_root *)
+				vns_kallsyms_lookup("cgrp_dfl_root");
+	if (!vns_cgroup_mutex || !vns_cgrp_dfl_root) {
+		LKM4CTR_WARN(VNS_CG_TAG,
+			     "kallsyms lookup failed for cgroup_mutex=%px cgrp_dfl_root=%px; disabling cgroup emulation",
+			     vns_cgroup_mutex, vns_cgrp_dfl_root);
+		vns_pids_emulated = false;
+		vns_cfs_emulated = false;
+		return 0;
+	}
+
 	vns_signal_wake_up_state_real =
 		(void *)shadow_hook_resolve("signal_wake_up_state");
 	vns_lock_task_sighand_real =
@@ -1508,9 +1562,9 @@ int vns_cgroup_init(void)
 		return -ENOENT;
 	}
 
-	cgroup_lock();
-	vns_cg_state_get_locked(&cgrp_dfl_root.cgrp, GFP_KERNEL);
-	cgroup_unlock();
+	vns_cgroup_lock();
+	vns_cg_state_get_locked(&vns_cgrp_dfl_root->cgrp, GFP_KERNEL);
+	vns_cgroup_unlock();
 
 	vns_cgroup_ready = true;
 	LKM4CTR_INFO(VNS_CG_TAG,
@@ -1535,7 +1589,7 @@ void vns_cgroup_exit(void)
 	shadow_hook_remove_all(vns_cgroup_hooks);
 	cancel_delayed_work_sync(&vns_cfs_work);
 
-	cgroup_lock();
+	vns_cgroup_lock();
 	hash_for_each(vns_cg_tbl, bkt, st, node) {
 		bool throttled;
 		unsigned int id;
@@ -1576,7 +1630,7 @@ void vns_cgroup_exit(void)
 		kfree(st);
 	}
 	spin_unlock_irqrestore(&vns_cg_lock, flags);
-	cgroup_unlock();
+	vns_cgroup_unlock();
 }
 
 #else /* unsupported kernel version range for the cgroup compatibility layer */
