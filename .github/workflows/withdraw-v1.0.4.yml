@@ -1,4 +1,4 @@
-name: Withdraw v1.0.4 bootloop release
+name: Restore v1.0.3 module binary and cleanup v1.0.4
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  withdraw:
+  restore:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -18,16 +18,19 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Revert main to v1.0.3 and delete v1.0.4 release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Restore v1.0.3 kmi binary and delete v1.0.4 tag
         run: |
           set -eux
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git fetch --tags --force origin
-          git rm -f lkm4ctr/glue/vendor_cgroup.c tools/qemu-cgroup-test.sh || true
-          git checkout v1.0.3 -- lkm4ctr/glue/lkm4ctr_main.c lkm4ctr/vendor/Makefile lkm4ctr/vendor/Kconfig README.md .github/workflows/build-lkm4ctr-kmi.yml module.prop kmi/lkm4ctr-android14-6.1-arm64.ko
-          git commit -m 'revert: withdraw v1.0.4 cgroup compatibility release (bootloop on device); restore v1.0.3'
-          git push origin main
-          gh release delete v1.0.4 --yes --cleanup-tag || true
+          git fetch origin main
+          base=$(git rev-parse FETCH_HEAD)
+          git show v1.0.3:kmi/lkm4ctr-android14-6.1-arm64.ko > /tmp/old.ko
+          blob=$(git hash-object -w /tmp/old.ko)
+          export GIT_INDEX_FILE=/tmp/idx
+          rm -f "$GIT_INDEX_FILE"
+          git read-tree "$base"
+          git update-index --cacheinfo 100644,"$blob","kmi/lkm4ctr-android14-6.1-arm64.ko"
+          tree=$(git write-tree)
+          c=$(git commit-tree "$tree" -p "$base" -m 'revert: restore v1.0.3 lkm4ctr module binary')
+          git push origin "$c:refs/heads/main"
+          git push origin :refs/tags/v1.0.4 || true
