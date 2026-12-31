@@ -74,6 +74,7 @@ jobs:
           printf '%s\n' "${KMI}" > "$REPORT_DIR/kmi.txt"
           printf '%s\n' "${GITHUB_SHA}" > "$REPORT_DIR/sha.txt"
           printf '%s\n' "${JOB_STATUS}" > "$REPORT_DIR/status.txt"
+          git config --global --add safe.directory "$PWD"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           export GIT_INDEX_FILE=/tmp/report.index
