@@ -113,3 +113,81 @@ jobs:
             fi
           fi
           exit 0
+
+  qemu-test:
+    needs: build
+    if: ${{ (inputs.kmi || 'android14-6.1') == 'android14-6.1' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install QEMU and cpio
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-arm cpio unzip
+
+      - name: Download built module
+        uses: actions/download-artifact@v8
+        with:
+          name: lkm4ctr-android14-6.1-arm64
+          path: payload
+
+      - name: Download busybox and official GKI android14-6.1 Image
+        run: |
+          set -euxo pipefail
+          curl -fsSL --retry 3 -o testsuite.zip https://github.com/cyanmint/GKI_KernelSU_SUSFS/releases/download/v2.2.0/testsuite.zip
+          unzip -o testsuite.zip busybox -d testsuite
+          chmod +x testsuite/busybox
+          BID=16466993
+          BASE="https://ci.android.com/builds/submitted/${BID}/kernel_aarch64/latest/raw"
+          curl -fsSL --retry 3 "$BASE/BUILD_INFO" -o BUILD_INFO
+          python3 - <<'PY'
+          import json
+          info = json.load(open('BUILD_INFO'))
+          target = info.get('target', {})
+          assert target.get('name') == 'kernel_aarch64' and target.get('target_status') == 1, info
+          assert 'Image' in target.get('dir_list', []), target
+          print('GKI build branch:', info.get('branch'))
+          PY
+          curl -fL --retry 3 "$BASE/Image" -o Image
+          test -s Image
+          file Image
+
+      - name: Build test initramfs
+        run: |
+          set -eux
+          mkdir -p ramdisk/bin
+          cp testsuite/busybox ramdisk/busybox
+          ln -sf /busybox ramdisk/bin/sh
+          cp payload/lkm4ctr-android14-6.1-arm64.ko ramdisk/lkm4ctr.ko
+          cp tools/qemu-cgroup-test.sh ramdisk/init
+          chmod 755 ramdisk/init ramdisk/busybox
+          (cd ramdisk && find . | cpio -o -H newc > ../ramdisk.cpio)
+          ls -la ramdisk.cpio
+
+      - name: Boot GKI under QEMU and run cgroup smoke test
+        run: |
+          set +e
+          timeout --signal=KILL 180 qemu-system-aarch64 \
+            -M virt -cpu max -m 2G -smp 2 -nographic -no-reboot \
+            -kernel Image -initrd ramdisk.cpio \
+            -append "console=ttyAMA0 rdinit=/init earlycon panic=-1" 2>&1 | tee qemu.log
+          rc=${PIPESTATUS[0]}
+          echo "qemu rc=$rc"
+          if grep -Eq 'Kernel panic|Oops:|BUG:|list_add corruption|list_del corruption|CFI failure|Unknown symbol|insmod: failed|CGCOMPAT_FAIL' qemu.log; then
+            echo "::error::QEMU cgroup smoke test failed"
+            exit 1
+          fi
+          grep -Fq 'CGCOMPAT_PIDS_PASS' qemu.log || { echo '::error::pids test missing'; exit 1; }
+          grep -Fq 'CGCOMPAT_CFS_PASS' qemu.log || { echo '::error::cfs test missing'; exit 1; }
+          grep -Fq 'CGCOMPAT_DONE' qemu.log || { echo '::error::test did not complete'; exit 1; }
+          echo 'QEMU cgroup smoke test passed'
+
+      - name: Upload QEMU log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: qemu-cgroup-log
+          path: qemu.log
+          if-no-files-found: ignore
