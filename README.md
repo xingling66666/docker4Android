@@ -1,3 +1,4 @@
+[Telegram频道](https://t.me/docker4Android)
 # Docker4Android
 
 **一个 root 模块（KernelSU / Magisk），装上就能在「原厂 arm64 Android GKI 内核」上直接跑 Docker / 容器，以及 [Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)——不用重编内核，也不用改手机防火墙。**

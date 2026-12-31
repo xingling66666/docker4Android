@@ -33,11 +33,25 @@ jobs:
 
       - name: Build lkm4ctr.ko
         run: |
-          set -euxo pipefail
+          set +e
           KDIR="/opt/ddk/kdir/${KMI}"
-          test -d "$KDIR"
           mkdir -p out
-          make -C "$KDIR" M="$PWD/lkm4ctr/vendor" LKM4CTR_LOG_DMESG=y modules -j"$(nproc)" 2>&1 | tee out/build.log
+          make -C "$KDIR" M="$PWD/lkm4ctr/vendor" LKM4CTR_LOG_DMESG=y modules -j"$(nproc)" > out/build.log 2>&1
+          rc=$?
+          tail -n 120 out/build.log
+          if [ $rc -ne 0 ]; then
+            errs=$(grep -E 'error:|fatal error:|undefined reference|Error [0-9]|No such file|No rule to make' out/build.log | head -n 10)
+            if [ -z "$errs" ]; then
+              errs=$(tail -n 10 out/build.log)
+            fi
+            printf '%s\n' "$errs" | while IFS= read -r line; do
+              msg=${line//'%'/'%25'}
+              msg=${msg//$'\r'/''}
+              echo "::error::${msg:0:900}"
+            done
+            echo "::error::lkm4ctr build failed with exit code ${rc}"
+            exit $rc
+          fi
           cp lkm4ctr/vendor/lkm4ctr.ko "out/lkm4ctr-${KMI}-arm64.ko"
           ls -la out
 
@@ -53,28 +67,38 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
         run: |
-          set -ux
-          mkdir -p "${RUNNER_TEMP}/report"
-          cp -a out/. "${RUNNER_TEMP}/report/" 2>/dev/null || true
-          printf '%s\n' "${KMI}" > "${RUNNER_TEMP}/report/kmi.txt"
-          printf '%s\n' "${GITHUB_SHA}" > "${RUNNER_TEMP}/report/sha.txt"
-          printf '%s\n' "${JOB_STATUS}" > "${RUNNER_TEMP}/report/status.txt"
+          set +eux
+          REPORT_DIR="${RUNNER_TEMP:-/tmp}/report"
+          mkdir -p "$REPORT_DIR"
+          cp -a out/. "$REPORT_DIR/" 2>/dev/null
+          printf '%s\n' "${KMI}" > "$REPORT_DIR/kmi.txt"
+          printf '%s\n' "${GITHUB_SHA}" > "$REPORT_DIR/sha.txt"
+          printf '%s\n' "${JOB_STATUS}" > "$REPORT_DIR/status.txt"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # Publish the build log and artifact on the orphan ci-report branch.
-          git checkout --orphan "ci-report-${GITHUB_RUN_ID}" || git checkout -B "ci-report-${GITHUB_RUN_ID}"
-          git rm -rf --cached . >/dev/null 2>&1 || true
-          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          cp -a "${RUNNER_TEMP}/report/." .
-          git add -A
-          git commit -m "ci: lkm4ctr ${KMI} build report (run ${GITHUB_RUN_ID})" || true
-          git push -f origin HEAD:ci-report || true
-          # On success, refresh the shipped module under kmi/ on main.
-          if [ "${JOB_STATUS}" = "success" ] && [ -f "${RUNNER_TEMP}/report/lkm4ctr-${KMI}-arm64.ko" ]; then
-            git checkout -f main || true
-            git pull --ff-only origin main || true
-            cp "${RUNNER_TEMP}/report/lkm4ctr-${KMI}-arm64.ko" "kmi/lkm4ctr-${KMI}-arm64.ko"
-            git add "kmi/lkm4ctr-${KMI}-arm64.ko"
-            git commit -m "build: update lkm4ctr-${KMI}-arm64.ko from CI (${GITHUB_SHA})" || true
-            git push origin main || true
+          export GIT_INDEX_FILE=/tmp/report.index
+          rm -f "$GIT_INDEX_FILE"
+          for f in "$REPORT_DIR"/*; do
+            [ -f "$f" ] || continue
+            blob=$(git hash-object -w "$f") || continue
+            git update-index --add --cacheinfo 100644,"$blob","$(basename "$f")"
+          done
+          tree=$(git write-tree)
+          rcommit=$(git commit-tree "$tree" -m "ci: lkm4ctr ${KMI} build report (run ${GITHUB_RUN_ID})")
+          git push -f origin "$rcommit:refs/heads/ci-report"
+          echo "report push rc=$?"
+          if [ "${JOB_STATUS}" = "success" ] && [ -f "$REPORT_DIR/lkm4ctr-${KMI}-arm64.ko" ]; then
+            unset GIT_INDEX_FILE
+            git fetch --depth=1 origin main
+            base=$(git rev-parse FETCH_HEAD)
+            export GIT_INDEX_FILE=/tmp/kmi.index
+            rm -f "$GIT_INDEX_FILE"
+            git read-tree "$base"
+            blob=$(git hash-object -w "$REPORT_DIR/lkm4ctr-${KMI}-arm64.ko")
+            git update-index --cacheinfo 100644,"$blob","kmi/lkm4ctr-${KMI}-arm64.ko"
+            tree=$(git write-tree)
+            kcommit=$(git commit-tree "$tree" -p "$base" -m "build: update lkm4ctr-${KMI}-arm64.ko from CI (${GITHUB_SHA})")
+            git push origin "$kcommit:refs/heads/main"
+            echo "kmi push rc=$?"
           fi
+          exit 0
