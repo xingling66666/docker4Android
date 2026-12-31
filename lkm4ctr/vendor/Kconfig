@@ -52,6 +52,10 @@ config LKM4CTR_VENDOR_KERNEL
 	select USER_NS
 	select NET_NS
 	select CGROUPS
+	select CGROUP_SCHED
+	select FAIR_GROUP_SCHED
+	select CGROUP_PIDS
+	select CFS_BANDWIDTH
 	select TIME_NS
 	select SYSVIPC
 	select POSIX_MQUEUE
@@ -83,7 +87,13 @@ config LKM4CTR_VENDOR_KERNEL
 	  code that assumes them, and so that the remaining (non-PID/USER)
 	  namespace types it vendors are actually available on the target
 	  kernel and unshare(2)/clone(2) for IPC/NET namespaces (among
-	  others) do not spuriously fail.
+	  others) do not spuriously fail.  CONFIG_CGROUP_PIDS and
+	  CONFIG_CFS_BANDWIDTH are selected as well so an in-tree build gets
+	  the native pids controller and CFS bandwidth control; for the
+	  standalone out-of-tree module (where this Kconfig is not evaluated)
+	  glue/vendor_cgroup.c provides a runtime cgroup v2 compatibility
+	  layer that emulates pids.max/pids.current/pids.* and cpu.max when
+	  the running kernel was built without those options.
 
 config LKM4CTR_VENDOR_KERNEL_OVERLAYFS
 	bool "vendor_kernel: Vendored overlayfs"

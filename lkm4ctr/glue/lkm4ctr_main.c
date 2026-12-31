@@ -8,6 +8,8 @@
 
 int vendor_kernel_init(void);
 int vendor_kernel_module_exit(void);
+int vns_cgroup_init(void);
+void vns_cgroup_exit(void);
 void vns_user_ns_exit(void);
 int lkm4ctr_hotreload_init(void);
 void lkm4ctr_hotreload_exit(void);
@@ -45,6 +47,12 @@ static int __init lkm4ctr_init(void)
 		return ret;
 	}
 
+	ret = vns_cgroup_init();
+	if (ret)
+		LKM4CTR_WARN(LKM4CTR_TAG,
+			     "cgroup pids/cfs compatibility init failed: %d (continuing without it)",
+			     ret);
+
 	ret = lkm4ctr_diagfs_init();
 	if (ret) {
 		LKM4CTR_WARN(LKM4CTR_TAG,
@@ -71,6 +79,7 @@ static void __exit lkm4ctr_exit(void)
 
 	lkm4ctr_diagfs_exit();
 	lkm4ctr_hotreload_exit();
+	vns_cgroup_exit();
 	ret = vendor_kernel_module_exit();
 	if (ret)
 		LKM4CTR_ERR(LKM4CTR_TAG,

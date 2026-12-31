@@ -18,31 +18,63 @@ on:
       - '.github/workflows/build-lkm4ctr-kmi.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/ylarod/ddk-min:${{ inputs.kmi || 'android14-6.1' }}-${{ inputs.ddk_release || '20260313' }}
+    env:
+      KMI: ${{ inputs.kmi || 'android14-6.1' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
       - name: Build lkm4ctr.ko
         run: |
-          set -eux
-          KMI="${{ inputs.kmi || 'android14-6.1' }}"
-          KDIR="/opt/ddk/kdir/$KMI"
+          set -euxo pipefail
+          KDIR="/opt/ddk/kdir/${KMI}"
           test -d "$KDIR"
-          make -C "$KDIR" M="$PWD/lkm4ctr/vendor" LKM4CTR_LOG_DMESG=y modules -j"$(nproc)"
           mkdir -p out
+          make -C "$KDIR" M="$PWD/lkm4ctr/vendor" LKM4CTR_LOG_DMESG=y modules -j"$(nproc)" 2>&1 | tee out/build.log
           cp lkm4ctr/vendor/lkm4ctr.ko "out/lkm4ctr-${KMI}-arm64.ko"
           ls -la out
 
       - name: Upload lkm4ctr.ko
         uses: actions/upload-artifact@v7
         with:
-          name: lkm4ctr-${{ inputs.kmi || 'android14-6.1' }}-arm64
+          name: lkm4ctr-${{ env.KMI }}-arm64
           path: out/*.ko
           if-no-files-found: error
+
+      - name: Publish build report and ship built module
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -ux
+          mkdir -p "${RUNNER_TEMP}/report"
+          cp -a out/. "${RUNNER_TEMP}/report/" 2>/dev/null || true
+          printf '%s\n' "${KMI}" > "${RUNNER_TEMP}/report/kmi.txt"
+          printf '%s\n' "${GITHUB_SHA}" > "${RUNNER_TEMP}/report/sha.txt"
+          printf '%s\n' "${JOB_STATUS}" > "${RUNNER_TEMP}/report/status.txt"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Publish the build log and artifact on the orphan ci-report branch.
+          git checkout --orphan "ci-report-${GITHUB_RUN_ID}" || git checkout -B "ci-report-${GITHUB_RUN_ID}"
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a "${RUNNER_TEMP}/report/." .
+          git add -A
+          git commit -m "ci: lkm4ctr ${KMI} build report (run ${GITHUB_RUN_ID})" || true
+          git push -f origin HEAD:ci-report || true
+          # On success, refresh the shipped module under kmi/ on main.
+          if [ "${JOB_STATUS}" = "success" ] && [ -f "${RUNNER_TEMP}/report/lkm4ctr-${KMI}-arm64.ko" ]; then
+            git checkout -f main || true
+            git pull --ff-only origin main || true
+            cp "${RUNNER_TEMP}/report/lkm4ctr-${KMI}-arm64.ko" "kmi/lkm4ctr-${KMI}-arm64.ko"
+            git add "kmi/lkm4ctr-${KMI}-arm64.ko"
+            git commit -m "build: update lkm4ctr-${KMI}-arm64.ko from CI (${GITHUB_SHA})" || true
+            git push origin main || true
+          fi

@@ -1,4 +1,3 @@
-[Telegram频道](https://t.me/docker4Android)
 # Docker4Android
 
 **一个 root 模块（KernelSU / Magisk），装上就能在「原厂 arm64 Android GKI 内核」上直接跑 Docker / 容器，以及 [Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)——不用重编内核，也不用改手机防火墙。**
@@ -45,8 +44,21 @@ Android 的网络守护进程 **netd** 在 `iptables` 的 `filter` 表里放了�
 | **NET_NS** | `create_new_namespaces()` 里把 `CLONE_NEWNET` 从 flags 里屏蔽掉 → 只是共享同一个 `struct net`，`unshare -n` 拿不到独立网络（checker 报 STUB） | 不再屏蔽、把 flags 透传给内核真实 `copy_net_ns()` → 真正新建 `struct net`；配合 `__put_net()` 转发真实实现，`--network=none` 才是**真隔离** |
 | **CGROUP_NS** | `vns_copy_cgroup_ns()` 直接 `get_cgroup_ns(old_ns)` 返回旧 ns（只记账，不是新 namespace） | 委托内核真实 `copy_cgroup_ns()` / `free_cgroup_ns()` → 真 cgroup namespace |
 | **USER_NS** | vendored 实现在仓库里有，但**真机不可用**：`/proc/self/ns/user` 不存在、`init_user_ns.ns.ops==NULL`（`nsfs_evict()` 解引用会空指针崩溃） | 补 `/proc/self/ns/user` 的 procfs fallback + 给 `init_user_ns` 挂 `ns_ops`（卸载时清回 NULL）→ `unshare -U -r`、rootless 沙箱在 `CONFIG_USER_NS=n` 的 GKI 上才真正可用 |
+| **CGROUP_PIDS** | GKI 默认 `CONFIG_CGROUP_PIDS=n`，没有 `pids.*` 文件和 `pids` 控制器，`docker run --pids-limit` 失败 | 运行时补全 cgroup v2 `pids` 控制器：`cgroup.controllers` 列出 `pids`，可写 `+pids`，补出 `pids.max/current/peak/events`，并在 fork/退出/迁移时做层级计数与 `-EAGAIN` 限流 |
+| **CFS_BANDWIDTH** | GKI 默认 `CONFIG_CFS_BANDWIDTH=n`，没有 `cpu.max`，`docker run --cpus` 失败 | 运行时补出 `cpu.max` 并解析 `quota period` / `max`；按 10ms 采样 cgroup 子树任务 CPU 时间，超配额后用 freezer trap 暂停任务到下一周期 |
 
 对应改动（相对上游）主要在：`vendor/kernel/nsproxy.c`、`vendor/kernel/cgroup/namespace.c`、`vendor/kernel/user_namespace.c`、`glue/vendor_kernel_compat.c`、`glue/vendor_kernel_procfs.c`、`glue/vendor_kernel_module.c`，以及 checker 与 QEMU 测试。USER_NS 的完整说明见 lkm4ctr 仓的 `docs/en/developer/USER_NS.md`。
+
+### 1.2 CGROUP_PIDS / CFS_BANDWIDTH 的运行时补全
+
+GKI 6.1 的 `gki_defconfig` 只有 `CONFIG_CGROUPS=y` / `CONFIG_CGROUP_SCHED=y`，没有 `CONFIG_CGROUP_PIDS` 和 `CONFIG_CFS_BANDWIDTH`。本模块新增 `lkm4ctr/glue/vendor_cgroup.c`，在 cgroup v2 上运行时补全这两项能力：
+
+- **pids 控制器**：`cgroup.controllers` 对所有 cgroup 列出 `pids`；`cgroup.subtree_control` 接受 `+pids`/`-pids`（其余控制器照常交给内核）；新建的非 root cgroup 自动带 `pids.max`、`pids.current`、`pids.peak`、`pids.events`。计数器按层级累加（祖先 cgroup 的 `pids.current` 包含后代任务），写入 `pids.max` 后，超限的 fork 返回 `-EAGAIN`，并在 `pids.events` 里记 `max` 事件。任务退出（`cgroup_release`）和 `cgroup.procs` 迁移时同步扣减/转移计数。
+- **CFS 带宽（`cpu.max`）**：新建的非 root cgroup 自动带 `cpu.max`，支持 `quota period`（微秒）和 `max`，校验范围与内核一致（period 1ms–1s；非 max 的 quota ≥1ms）。每 10ms 采样一次 cgroup 子树任务的累计 CPU 时间，消耗完 quota 后给子树任务挂上与 cgroup freezer 相同的 `JOBCTL_TRAP_FREEZE` 让任务睡眠，到下一个 period 再唤醒并重置 quota。
+- **原生回退**：加载时会先探测 `pids_max_write` / `cpu_max_write` 符号；若内核本身已启用对应配置（或将来 GKI 打开了这两项），对应部分自动不接管，避免与原生控制器冲突。
+- **适用范围**：只处理 cgroup v2（默认层级）；cgroup v1 与模块加载前就已存在的 cgroup 目录不会补出这些文件，但其中新建的子 cgroup 会正常补出。
+
+> ⚠️ CPU 配额是采样 + freezer trap 的近似实现（10ms 粒度、进入不可中断内核路径的任务可能稍晚被停住），不是调度器原生 cfs_rq runtime 计费；`cpu.max.burst` 与 `cpu.stat` 的 `nr_throttled`/`throttled_usec` 字段暂未提供。`pids` 限制则是完整的层级计数与拦截。
 
 > 所以：**只有本包内置的这个增强版 `.ko` 才有真 NET_NS / CGROUP_NS / USER_NS**；换成上游原版 `lkm4ctr.ko` 会退回「只记账 / USER_NS 不可用」。
 
@@ -144,6 +156,15 @@ docker run --rm alpine ping -c1 1.1.1.1
 docker run --rm alpine wget -qO- http://example.com | head -1
 ```
 
+**容器 pids / CPU 限制（CONFIG_CGROUP_PIDS / CONFIG_CFS_BANDWIDTH 补全）：**
+```sh
+# 应能在 cgroup.controllers 里看到 pids；容器 cgroup 下应出现 pids.max / cpu.max
+cat /sys/fs/cgroup/cgroup.controllers
+docker run --rm --pids-limit 20 --cpus 0.5 alpine sh -c 'cat /sys/fs/cgroup/pids.max /sys/fs/cgroup/cpu.max 2>/dev/null; echo ok'
+docker run --rm --pids-limit 2 alpine sh -c 'sleep 30 & sleep 30 & wait'  # 第 2 个子进程应因 pids.max 受限失败
+```
+> 注：容器里的 `/sys/fs/cgroup` 需对应运行时挂载的 cgroup2；CPU 配额为采样近似，详见 §1.2。
+
 **宿主侧规则是否就位（root）：**
 ```sh
 su -c 'iptables -S FORWARD | head'
@@ -189,6 +210,7 @@ tail -n 20 /data/adb/docker4android/watchdog.log
 - **容器默认 bridge 需要本模块**：如果你图省事用 `--network host`，不需要本模块也能联网，但**没有网络隔离**；要隔离又要出网，才需要这套。
 - **netd 会周期重写**：看护每 10s 生效一次，所以极少数时刻（开机瞬间 / 切网瞬间）可能有几秒不通，之后自动恢复。
 - **不改其它 App 的联网**：只在容器网桥接口维度 ACCEPT，netd 的每-App bpf 策略原样保留。
+- **cgroup pids / cfs 补全仅限 cgroup v2**：模块加载前已存在的 cgroup 目录不会自动补出 `pids.*` / `cpu.max`；CPU 配额为 10ms 采样 + freezer trap 近似（`--cpus` 生效但精度有限），不支持 `cpu.max.burst` 与 `cpu.stat` 的 throttling 统计字段。详见 §1.2。
 
 ---
 
