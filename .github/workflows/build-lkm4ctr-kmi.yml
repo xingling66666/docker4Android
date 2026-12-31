@@ -215,3 +215,4 @@ jobs:
 # QEMU cgroup smoke test (v3): create /dev/null before background jobs.
 # QEMU cgroup smoke test (v4): skip apt-get update to avoid slow mirrors.
 # QEMU cgroup smoke test (v5): install qemu recommends so efi-virtio.rom is present.
+# QEMU cgroup smoke test (v6): pids pass via events counter (busybox ash exits on fork EAGAIN).

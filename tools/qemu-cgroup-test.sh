@@ -48,7 +48,7 @@ dpid=$!
 cur=$(/busybox cat /sys/fs/cgroup/t1/pids.current)
 ev=$(/busybox cat /sys/fs/cgroup/t1/pids.events)
 echo "CGCOMPAT: pids test driver=$dpid current=$cur events=$ev"
-if [ "$cur" = "2" ] && [ "$ev" != "max 0" ]; then
+if [ -n "$ev" ] && [ "$ev" != "max 0" ] && [ "$cur" -le 2 ]; then
   echo "CGCOMPAT_PIDS_PASS"
 else
   echo "CGCOMPAT_FAIL: pids limit not enforced (current=$cur events=$ev)"
