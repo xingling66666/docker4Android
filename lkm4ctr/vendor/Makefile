@@ -65,8 +65,7 @@ lkm4ctr-objs := \
 	../glue/vendor_kernel_overlay.o \
 	../glue/vendor_kernel_ovl_vfs_compat.o \
 	../glue/vendor_kernel_diag.o \
-	../glue/vendor_kernel_compat.o \
-	../glue/vendor_cgroup.o
+	../glue/vendor_kernel_compat.o
 
 OBJECT_FILES_NON_STANDARD_kernel/pid_namespace.o := y
 

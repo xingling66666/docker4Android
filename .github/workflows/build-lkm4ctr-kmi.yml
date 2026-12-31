@@ -18,262 +18,31 @@ on:
       - '.github/workflows/build-lkm4ctr-kmi.yml'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/ylarod/ddk-min:${{ inputs.kmi || 'android14-6.1' }}-${{ inputs.ddk_release || '20260313' }}
-    env:
-      KMI: ${{ inputs.kmi || 'android14-6.1' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
       - name: Build lkm4ctr.ko
         run: |
-          set +e
-          KDIR="/opt/ddk/kdir/${KMI}"
+          set -eux
+          KMI="${{ inputs.kmi || 'android14-6.1' }}"
+          KDIR="/opt/ddk/kdir/$KMI"
+          test -d "$KDIR"
+          make -C "$KDIR" M="$PWD/lkm4ctr/vendor" LKM4CTR_LOG_DMESG=y modules -j"$(nproc)"
           mkdir -p out
-          make -C "$KDIR" M="$PWD/lkm4ctr/vendor" LKM4CTR_LOG_DMESG=y modules -j"$(nproc)" > out/build.log 2>&1
-          rc=$?
-          tail -n 120 out/build.log
-          if [ $rc -ne 0 ]; then
-            errs=$(grep -E 'error:|fatal error:|undefined reference|Error [0-9]|No such file|No rule to make' out/build.log | head -n 10)
-            if [ -z "$errs" ]; then
-              errs=$(tail -n 10 out/build.log)
-            fi
-            printf '%s\n' "$errs" | while IFS= read -r line; do
-              msg=${line//'%'/'%25'}
-              msg=${msg//$'\r'/''}
-              echo "::error::${msg:0:900}"
-            done
-            echo "::error::lkm4ctr build failed with exit code ${rc}"
-            exit $rc
-          fi
           cp lkm4ctr/vendor/lkm4ctr.ko "out/lkm4ctr-${KMI}-arm64.ko"
           ls -la out
 
       - name: Upload lkm4ctr.ko
         uses: actions/upload-artifact@v7
         with:
-          name: lkm4ctr-${{ env.KMI }}-arm64
+          name: lkm4ctr-${{ inputs.kmi || 'android14-6.1' }}-arm64
           path: out/*.ko
           if-no-files-found: error
-
-      - name: Publish build report and ship built module
-        if: always()
-        env:
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          set +eux
-          REPORT_DIR="${RUNNER_TEMP:-/tmp}/report"
-          mkdir -p "$REPORT_DIR"
-          cp -a out/. "$REPORT_DIR/" 2>/dev/null
-          printf '%s\n' "${KMI}" > "$REPORT_DIR/kmi.txt"
-          printf '%s\n' "${GITHUB_SHA}" > "$REPORT_DIR/sha.txt"
-          printf '%s\n' "${JOB_STATUS}" > "$REPORT_DIR/status.txt"
-          git config --global --add safe.directory "$PWD"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          export GIT_INDEX_FILE=/tmp/report.index
-          rm -f "$GIT_INDEX_FILE"
-          for f in "$REPORT_DIR"/*; do
-            [ -f "$f" ] || continue
-            blob=$(git hash-object -w "$f") || continue
-            git update-index --add --cacheinfo 100644,"$blob","$(basename "$f")"
-          done
-          tree=$(git write-tree)
-          rcommit=$(git commit-tree "$tree" -m "ci: lkm4ctr ${KMI} build report (run ${GITHUB_RUN_ID})")
-          report_out=$(git push -f origin "$rcommit:refs/heads/ci-report" 2>&1); report_rc=$?
-          echo "report push rc=$report_rc"
-          if [ $report_rc -ne 0 ]; then
-            printf '%s\n' "$report_out" | tail -n 4 | while IFS= read -r l; do
-              echo "::warning::ci-report push: ${l:0:800}"
-            done
-          fi
-          if [ "${JOB_STATUS}" = "success" ] && [ -f "$REPORT_DIR/lkm4ctr-${KMI}-arm64.ko" ]; then
-            unset GIT_INDEX_FILE
-            git fetch --depth=1 origin main
-            base=$(git rev-parse FETCH_HEAD)
-            export GIT_INDEX_FILE=/tmp/kmi.index
-            rm -f "$GIT_INDEX_FILE"
-            git read-tree "$base"
-            blob=$(git hash-object -w "$REPORT_DIR/lkm4ctr-${KMI}-arm64.ko")
-            git update-index --cacheinfo 100644,"$blob","kmi/lkm4ctr-${KMI}-arm64.ko"
-            tree=$(git write-tree)
-            kcommit=$(git commit-tree "$tree" -p "$base" -m "build: update lkm4ctr-${KMI}-arm64.ko from CI (${GITHUB_SHA})")
-            kmi_out=$(git push origin "$kcommit:refs/heads/main" 2>&1); kmi_rc=$?
-            echo "kmi push rc=$kmi_rc"
-            if [ $kmi_rc -ne 0 ]; then
-              printf '%s\n' "$kmi_out" | tail -n 4 | while IFS= read -r l; do
-                echo "::warning::kmi push: ${l:0:800}"
-              done
-            fi
-          fi
-          exit 0
-
-  qemu-test:
-    needs: build
-    if: ${{ (inputs.kmi || 'android14-6.1') == 'android14-6.1' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Install QEMU and cpio
-        run: |
-          sudo apt-get install -y qemu-system-arm cpio || (sudo apt-get update && sudo apt-get install -y qemu-system-arm cpio)
-
-      - name: Download built module
-        uses: actions/download-artifact@v8
-        with:
-          name: lkm4ctr-android14-6.1-arm64
-          path: payload
-
-      - name: Download busybox and official GKI android14-6.1 Image
-        run: |
-          set -euxo pipefail
-          curl -fsSL --retry 3 -o testsuite.zip https://github.com/cyanmint/GKI_KernelSU_SUSFS/releases/download/v2.2.0/testsuite.zip
-          mkdir -p testsuite
-          python3 - <<'PY'
-          import zipfile
-          z = zipfile.ZipFile('testsuite.zip')
-          open('testsuite/busybox', 'wb').write(z.read('busybox'))
-          PY
-          chmod +x testsuite/busybox
-          BID=16466993
-          BASE="https://ci.android.com/builds/submitted/${BID}/kernel_aarch64/latest/raw"
-          curl -fsSL --retry 3 "$BASE/BUILD_INFO" -o BUILD_INFO
-          python3 - <<'PY'
-          import json
-          info = json.load(open('BUILD_INFO'))
-          target = info.get('target', {})
-          assert target.get('name') == 'kernel_aarch64' and target.get('target_status') == 1, info
-          assert 'Image' in target.get('dir_list', []), target
-          print('GKI build branch:', info.get('branch'))
-          PY
-          curl -fL --retry 3 "$BASE/Image" -o Image
-          test -s Image
-          file Image
-
-      - name: Build test initramfs
-        run: |
-          set -eux
-          mkdir -p ramdisk/bin
-          cp testsuite/busybox ramdisk/busybox
-          ln -sf /busybox ramdisk/bin/sh
-          cp payload/lkm4ctr-android14-6.1-arm64.ko ramdisk/lkm4ctr.ko
-          cp tools/qemu-cgroup-test.sh ramdisk/init
-          chmod 755 ramdisk/init ramdisk/busybox
-          (cd ramdisk && find . | cpio -o -H newc > ../ramdisk.cpio)
-          ls -la ramdisk.cpio
-
-      - name: Boot GKI under QEMU and run cgroup smoke test
-        run: |
-          set +e
-          timeout --signal=KILL 120 qemu-system-aarch64 \
-            -M virt -cpu max -m 2G -smp 2 -nographic -no-reboot \
-            -kernel Image -initrd ramdisk.cpio \
-            -append "console=ttyAMA0 rdinit=/init earlycon panic=-1" 2>&1 | tee qemu.log
-          rc=${PIPESTATUS[0]}
-          echo "qemu rc=$rc"
-          if grep -Eq 'Kernel panic|Oops:|BUG:|list_add corruption|list_del corruption|CFI failure|Unknown symbol|insmod: failed|CGCOMPAT_FAIL' qemu.log; then
-            grep -E 'CGCOMPAT|Unknown symbol|insmod|Kernel panic|Oops:|BUG:|CFI failure' qemu.log | head -n 8 | while IFS= read -r l; do
-              echo "::error::${l:0:800}"
-            done
-            echo "::error::QEMU cgroup smoke test failed"
-            exit 1
-          fi
-          grep -Fq 'CGCOMPAT_PIDS_PASS' qemu.log || { echo '::error::pids test missing'; exit 1; }
-          grep -Fq 'CGCOMPAT_CFS_PASS' qemu.log || { echo '::error::cfs test missing'; exit 1; }
-          grep -Fq 'CGCOMPAT_DONE' qemu.log || { echo '::error::test did not complete'; exit 1; }
-          echo 'QEMU cgroup smoke test passed'
-
-      - name: Upload QEMU log
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: qemu-cgroup-log
-          path: qemu.log
-          if-no-files-found: ignore
-
-      - name: Publish QEMU log to ci-report-qemu branch
-        if: always()
-        run: |
-          set +eux
-          [ -f qemu.log ] || echo "no qemu.log" > qemu.log
-          git config --global --add safe.directory "$PWD"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          export GIT_INDEX_FILE=/tmp/qemu-report.index
-          rm -f "$GIT_INDEX_FILE"
-          blob=$(git hash-object -w qemu.log)
-          git update-index --add --cacheinfo 100644,"$blob","qemu.log"
-          tree=$(git write-tree)
-          qcommit=$(git commit-tree "$tree" -m "ci: QEMU cgroup smoke log (run ${GITHUB_RUN_ID})")
-          git push -f origin "$qcommit:refs/heads/ci-report-qemu"
-          exit 0
-# QEMU cgroup smoke test: see tools/qemu-cgroup-test.sh
-
-  release:
-    needs: [build, qemu-test]
-    if: ${{ (inputs.kmi || 'android14-6.1') == 'android14-6.1' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          ref: main
-          fetch-depth: 0
-
-      - name: Build installable zip and create release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euxo pipefail
-          VER=$(sed -n 's/^version=//p' module.prop)
-          TAG="v${VER}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "release $TAG already exists; skipping"
-            exit 0
-          fi
-          python3 - <<'PY'
-          import os, zipfile
-          ver = [l.split('=',1)[1].strip() for l in open('module.prop') if l.startswith('version=')][0]
-          out = f'dist/docker4android-{ver}.zip'
-          os.makedirs('dist', exist_ok=True)
-          with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
-              for f in ['module.prop','customize.sh','service.sh','control.sh','action.sh','docker-fwd.sh','supported_kmis.txt','copying.txt','LICENSE']:
-                  z.write(f, f)
-              for d in ['bin','kmi']:
-                  for name in sorted(os.listdir(d)):
-                      p = os.path.join(d, name)
-                      if os.path.isfile(p):
-                          z.write(p, p)
-          print(out)
-          PY
-          cat > /tmp/release-notes.md <<'EOF'
-          ## Docker4Android 1.0.4
-
-          ### 新增
-          - 运行时补全 `CONFIG_CGROUP_PIDS` 与 `CONFIG_CFS_BANDWIDTH`（cgroup v2）：
-            - `pids` 控制器：`cgroup.controllers` 列出 `pids`，支持 `+pids`，提供 `pids.max/current/peak/events`，fork/退出/迁移层级计数与 `-EAGAIN` 限流
-            - CFS 带宽：提供 `cpu.max`（`quota period` / `max`），10ms 采样 + freezer trap 实现 CPU 配额限制
-          - 原生内核已开启对应配置时自动退让；GKI 裁剪的 cgroup 符号改为运行时 kallsyms 解析
-
-          ### 验证
-          - GitHub Actions 使用 DDK 镜像构建成功
-          - QEMU 官方 GKI android14-6.1 Image：insmod 成功；`cgroup.controllers` 含 `pids`；`pids.*` 与 `cpu.max` 文件齐全；`pids.max=2` 时第二次 fork 返回 EAGAIN；`cpu.max=10000 100000` 时限流生效且任务可恢复
-          - 已更新 `kmi/lkm4ctr-android14-6.1-arm64.ko`
-
-          ### 安装
-          - KernelSU / Magisk 模块 → 从本地安装 → 选择 `docker4android-1.0.4.zip`
-          EOF
-          gh release create "$TAG" "dist/docker4android-${VER}.zip" \
-            --target "$(git rev-parse HEAD)" \
-            --title "Docker4Android ${VER}" \
-            --notes-file /tmp/release-notes.md
