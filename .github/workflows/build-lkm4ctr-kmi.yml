@@ -212,3 +212,4 @@ jobs:
           git push -f origin "$qcommit:refs/heads/ci-report-qemu"
           exit 0
 # QEMU cgroup smoke test: see tools/qemu-cgroup-test.sh
+# QEMU cgroup smoke test (v2): explicit /busybox applets.
