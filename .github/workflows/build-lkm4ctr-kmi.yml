@@ -85,8 +85,13 @@ jobs:
           done
           tree=$(git write-tree)
           rcommit=$(git commit-tree "$tree" -m "ci: lkm4ctr ${KMI} build report (run ${GITHUB_RUN_ID})")
-          git push -f origin "$rcommit:refs/heads/ci-report"
-          echo "report push rc=$?"
+          report_out=$(git push -f origin "$rcommit:refs/heads/ci-report" 2>&1); report_rc=$?
+          echo "report push rc=$report_rc"
+          if [ $report_rc -ne 0 ]; then
+            printf '%s\n' "$report_out" | tail -n 4 | while IFS= read -r l; do
+              echo "::warning::ci-report push: ${l:0:800}"
+            done
+          fi
           if [ "${JOB_STATUS}" = "success" ] && [ -f "$REPORT_DIR/lkm4ctr-${KMI}-arm64.ko" ]; then
             unset GIT_INDEX_FILE
             git fetch --depth=1 origin main
@@ -98,7 +103,12 @@ jobs:
             git update-index --cacheinfo 100644,"$blob","kmi/lkm4ctr-${KMI}-arm64.ko"
             tree=$(git write-tree)
             kcommit=$(git commit-tree "$tree" -p "$base" -m "build: update lkm4ctr-${KMI}-arm64.ko from CI (${GITHUB_SHA})")
-            git push origin "$kcommit:refs/heads/main"
-            echo "kmi push rc=$?"
+            kmi_out=$(git push origin "$kcommit:refs/heads/main" 2>&1); kmi_rc=$?
+            echo "kmi push rc=$kmi_rc"
+            if [ $kmi_rc -ne 0 ]; then
+              printf '%s\n' "$kmi_out" | tail -n 4 | while IFS= read -r l; do
+                echo "::warning::kmi push: ${l:0:800}"
+              done
+            fi
           fi
           exit 0
