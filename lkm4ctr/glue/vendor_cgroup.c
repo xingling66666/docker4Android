@@ -1107,9 +1107,7 @@ vns_cg_subtree_control_write_hookfn(struct kernfs_open_file *of, char *buf,
 		kfree(out);
 		return -ENOMEM;
 	}
-	strstrip(work);
-
-	save = work;
+	save = strstrip(work);
 	while ((tok = strsep(&save, " "))) {
 		size_t tlen;
 
@@ -1334,7 +1332,8 @@ static int __nocfi vns_cg_rmdir_hookfn(struct kernfs_node *kn)
 
 	ret = vns_cg_rmdir_real(kn);
 	if (!ret && cgrp && (vns_pids_emulated || vns_cfs_emulated)) {
-		struct vns_cg_state *st, *tmp;
+		struct vns_cg_state *st;
+		struct hlist_node *hnode;
 		struct vns_cg_state *freed = NULL;
 		unsigned long flags;
 		int bkt;
@@ -1342,7 +1341,7 @@ static int __nocfi vns_cg_rmdir_hookfn(struct kernfs_node *kn)
 		cgroup_lock();
 		spin_lock_irqsave(&vns_cg_lock, flags);
 		for (bkt = 0; bkt < HASH_SIZE(vns_cg_tbl); bkt++) {
-			hlist_for_each_entry_safe(st, tmp, &vns_cg_tbl[bkt],
+			hlist_for_each_entry_safe(st, hnode, &vns_cg_tbl[bkt],
 						   node) {
 				if (st->cgrp == cgrp && !freed) {
 					hash_del(&st->node);
@@ -1522,9 +1521,10 @@ int vns_cgroup_init(void)
 
 void vns_cgroup_exit(void)
 {
-	struct vns_cg_state *st, *tmp;
+	struct vns_cg_state *st;
+	struct hlist_node *hnode, *pnode;
 	struct cgroup *cgrp;
-	struct vns_pids_task *pt, *ptmp;
+	struct vns_pids_task *pt;
 	unsigned long flags;
 	int bkt;
 
@@ -1564,14 +1564,14 @@ void vns_cgroup_exit(void)
 	}
 
 	spin_lock_irqsave(&vns_pids_task_lock, flags);
-	hash_for_each_safe(vns_pids_task_tbl, bkt, ptmp, pt, node) {
+	hash_for_each_safe(vns_pids_task_tbl, bkt, pnode, pt, node) {
 		hash_del(&pt->node);
 		kfree(pt);
 	}
 	spin_unlock_irqrestore(&vns_pids_task_lock, flags);
 
 	spin_lock_irqsave(&vns_cg_lock, flags);
-	hash_for_each_safe(vns_cg_tbl, bkt, tmp, st, node) {
+	hash_for_each_safe(vns_cg_tbl, bkt, hnode, st, node) {
 		hash_del(&st->node);
 		kfree(st);
 	}
