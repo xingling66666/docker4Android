@@ -176,6 +176,9 @@ jobs:
           rc=${PIPESTATUS[0]}
           echo "qemu rc=$rc"
           if grep -Eq 'Kernel panic|Oops:|BUG:|list_add corruption|list_del corruption|CFI failure|Unknown symbol|insmod: failed|CGCOMPAT_FAIL' qemu.log; then
+            grep -E 'CGCOMPAT|Unknown symbol|insmod|Kernel panic|Oops:|BUG:|CFI failure' qemu.log | head -n 8 | while IFS= read -r l; do
+              echo "::error::${l:0:800}"
+            done
             echo "::error::QEMU cgroup smoke test failed"
             exit 1
           fi
@@ -191,3 +194,20 @@ jobs:
           name: qemu-cgroup-log
           path: qemu.log
           if-no-files-found: ignore
+
+      - name: Publish QEMU log to ci-report-qemu branch
+        if: always()
+        run: |
+          set +eux
+          [ -f qemu.log ] || echo "no qemu.log" > qemu.log
+          git config --global --add safe.directory "$PWD"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          export GIT_INDEX_FILE=/tmp/qemu-report.index
+          rm -f "$GIT_INDEX_FILE"
+          blob=$(git hash-object -w qemu.log)
+          git update-index --add --cacheinfo 100644,"$blob","qemu.log"
+          tree=$(git write-tree)
+          qcommit=$(git commit-tree "$tree" -m "ci: QEMU cgroup smoke log (run ${GITHUB_RUN_ID})")
+          git push -f origin "$qcommit:refs/heads/ci-report-qemu"
+          exit 0
