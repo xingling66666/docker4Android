@@ -136,6 +136,7 @@ jobs:
         run: |
           set -euxo pipefail
           curl -fsSL --retry 3 -o testsuite.zip https://github.com/cyanmint/GKI_KernelSU_SUSFS/releases/download/v2.2.0/testsuite.zip
+          mkdir -p testsuite
           python3 - <<'PY'
           import zipfile
           z = zipfile.ZipFile('testsuite.zip')
@@ -215,9 +216,3 @@ jobs:
           git push -f origin "$qcommit:refs/heads/ci-report-qemu"
           exit 0
 # QEMU cgroup smoke test: see tools/qemu-cgroup-test.sh
-# QEMU cgroup smoke test (v2): explicit /busybox applets.
-# QEMU cgroup smoke test (v3): create /dev/null before background jobs.
-# QEMU cgroup smoke test (v4): skip apt-get update to avoid slow mirrors.
-# QEMU cgroup smoke test (v5): install qemu recommends so efi-virtio.rom is present.
-# QEMU cgroup smoke test (v6): pids pass via events counter (busybox ash exits on fork EAGAIN).
-# QEMU cgroup smoke test (v7): robust apt install, python zip extraction.
