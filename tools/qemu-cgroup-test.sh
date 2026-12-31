@@ -6,7 +6,9 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 /busybox mkdir -p /proc /sys /dev /tmp /sys/fs/cgroup
 /busybox mount -t proc proc /proc
 /busybox mount -t sysfs sysfs /sys
-/busybox mount -t devtmpfs devtmpfs /dev
+/busybox mount -t tmpfs tmpfs /dev 2>/dev/null
+/busybox mknod /dev/null c 1 3 2>/dev/null
+/busybox chmod 666 /dev/null 2>/dev/null
 /busybox mount -t cgroup2 cgroup2 /sys/fs/cgroup
 echo "CGCOMPAT: mount rc=$?"
 echo "CGCOMPAT: kernel=$(/busybox uname -r)"
@@ -62,7 +64,7 @@ echo "CGCOMPAT: after kill t1 current=$(/busybox cat /sys/fs/cgroup/t1/pids.curr
 /busybox mkdir /sys/fs/cgroup/t2
 echo "10000 100000" > /sys/fs/cgroup/t2/cpu.max
 echo "CGCOMPAT: t2 cpu.max=$(/busybox cat /sys/fs/cgroup/t2/cpu.max)"
-/busybox sh -c 'i=0; while [ $i -lt 30000 ]; do i=$((i+1)); done; echo CPU_LOOP_DONE' &
+/busybox sh -c 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo CPU_LOOP_DONE' &
 cpid=$!
 echo "$cpid" > /sys/fs/cgroup/t2/cgroup.procs
 echo "CGCOMPAT: moved pid $cpid to t2"

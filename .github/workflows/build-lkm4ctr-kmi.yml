@@ -213,3 +213,4 @@ jobs:
           exit 0
 # QEMU cgroup smoke test: see tools/qemu-cgroup-test.sh
 # QEMU cgroup smoke test (v2): explicit /busybox applets.
+# QEMU cgroup smoke test (v3): create /dev/null before background jobs.
