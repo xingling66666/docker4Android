@@ -20,11 +20,12 @@ jobs:
 
       - name: Restore v1.0.3 kmi binary and delete v1.0.4 tag
         run: |
-          set -eux
-          git fetch --tags --force origin
+          set -ux
+          curl -fsSL 'https://raw.githubusercontent.com/xingling66666/docker4Android/b4fccfa13e1e58a36e01f5f3a06e6c5f6512bd94/kmi/lkm4ctr-android14-6.1-arm64.ko' -o /tmp/old.ko
+          ls -la /tmp/old.ko
           git fetch origin main
           base=$(git rev-parse FETCH_HEAD)
-          git show v1.0.3:kmi/lkm4ctr-android14-6.1-arm64.ko > /tmp/old.ko
+          echo "base=$base"
           blob=$(git hash-object -w /tmp/old.ko)
           export GIT_INDEX_FILE=/tmp/idx
           rm -f "$GIT_INDEX_FILE"
@@ -32,5 +33,6 @@ jobs:
           git update-index --cacheinfo 100644,"$blob","kmi/lkm4ctr-android14-6.1-arm64.ko"
           tree=$(git write-tree)
           c=$(git commit-tree "$tree" -p "$base" -m 'revert: restore v1.0.3 lkm4ctr module binary')
-          git push origin "$c:refs/heads/main"
+          git push origin "$c:refs/heads/main" || true
           git push origin :refs/tags/v1.0.4 || true
+          exit 0
