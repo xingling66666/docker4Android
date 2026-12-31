@@ -124,8 +124,7 @@ jobs:
 
       - name: Install QEMU and cpio
         run: |
-          sudo apt-get update
-          sudo apt-get install -y qemu-system-arm cpio unzip
+          sudo apt-get install -y --no-install-recommends qemu-system-arm cpio unzip
 
       - name: Download built module
         uses: actions/download-artifact@v8
@@ -169,7 +168,7 @@ jobs:
       - name: Boot GKI under QEMU and run cgroup smoke test
         run: |
           set +e
-          timeout --signal=KILL 180 qemu-system-aarch64 \
+          timeout --signal=KILL 120 qemu-system-aarch64 \
             -M virt -cpu max -m 2G -smp 2 -nographic -no-reboot \
             -kernel Image -initrd ramdisk.cpio \
             -append "console=ttyAMA0 rdinit=/init earlycon panic=-1" 2>&1 | tee qemu.log
@@ -214,3 +213,4 @@ jobs:
 # QEMU cgroup smoke test: see tools/qemu-cgroup-test.sh
 # QEMU cgroup smoke test (v2): explicit /busybox applets.
 # QEMU cgroup smoke test (v3): create /dev/null before background jobs.
+# QEMU cgroup smoke test (v4): skip apt-get update to avoid slow mirrors.
