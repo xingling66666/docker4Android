@@ -216,3 +216,64 @@ jobs:
           git push -f origin "$qcommit:refs/heads/ci-report-qemu"
           exit 0
 # QEMU cgroup smoke test: see tools/qemu-cgroup-test.sh
+
+  release:
+    needs: [build, qemu-test]
+    if: ${{ (inputs.kmi || 'android14-6.1') == 'android14-6.1' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Build installable zip and create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          VER=$(sed -n 's/^version=//p' module.prop)
+          TAG="v${VER}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists; skipping"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import os, zipfile
+          ver = [l.split('=',1)[1].strip() for l in open('module.prop') if l.startswith('version=')][0]
+          out = f'dist/docker4android-{ver}.zip'
+          os.makedirs('dist', exist_ok=True)
+          with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+              for f in ['module.prop','customize.sh','service.sh','control.sh','action.sh','docker-fwd.sh','supported_kmis.txt','copying.txt','LICENSE']:
+                  z.write(f, f)
+              for d in ['bin','kmi']:
+                  for name in sorted(os.listdir(d)):
+                      p = os.path.join(d, name)
+                      if os.path.isfile(p):
+                          z.write(p, p)
+          print(out)
+          PY
+          cat > /tmp/release-notes.md <<'EOF'
+          ## Docker4Android 1.0.4
+
+          ### 新增
+          - 运行时补全 `CONFIG_CGROUP_PIDS` 与 `CONFIG_CFS_BANDWIDTH`（cgroup v2）：
+            - `pids` 控制器：`cgroup.controllers` 列出 `pids`，支持 `+pids`，提供 `pids.max/current/peak/events`，fork/退出/迁移层级计数与 `-EAGAIN` 限流
+            - CFS 带宽：提供 `cpu.max`（`quota period` / `max`），10ms 采样 + freezer trap 实现 CPU 配额限制
+          - 原生内核已开启对应配置时自动退让；GKI 裁剪的 cgroup 符号改为运行时 kallsyms 解析
+
+          ### 验证
+          - GitHub Actions 使用 DDK 镜像构建成功
+          - QEMU 官方 GKI android14-6.1 Image：insmod 成功；`cgroup.controllers` 含 `pids`；`pids.*` 与 `cpu.max` 文件齐全；`pids.max=2` 时第二次 fork 返回 EAGAIN；`cpu.max=10000 100000` 时限流生效且任务可恢复
+          - 已更新 `kmi/lkm4ctr-android14-6.1-arm64.ko`
+
+          ### 安装
+          - KernelSU / Magisk 模块 → 从本地安装 → 选择 `docker4android-1.0.4.zip`
+          EOF
+          gh release create "$TAG" "dist/docker4android-${VER}.zip" \
+            --target "$(git rev-parse HEAD)" \
+            --title "Docker4Android ${VER}" \
+            --notes-file /tmp/release-notes.md
