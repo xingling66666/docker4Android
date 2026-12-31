@@ -124,7 +124,7 @@ jobs:
 
       - name: Install QEMU and cpio
         run: |
-          sudo apt-get install -y qemu-system-arm cpio unzip
+          sudo apt-get install -y qemu-system-arm cpio || (sudo apt-get update && sudo apt-get install -y qemu-system-arm cpio)
 
       - name: Download built module
         uses: actions/download-artifact@v8
@@ -136,7 +136,11 @@ jobs:
         run: |
           set -euxo pipefail
           curl -fsSL --retry 3 -o testsuite.zip https://github.com/cyanmint/GKI_KernelSU_SUSFS/releases/download/v2.2.0/testsuite.zip
-          unzip -o testsuite.zip busybox -d testsuite
+          python3 - <<'PY'
+          import zipfile
+          z = zipfile.ZipFile('testsuite.zip')
+          open('testsuite/busybox', 'wb').write(z.read('busybox'))
+          PY
           chmod +x testsuite/busybox
           BID=16466993
           BASE="https://ci.android.com/builds/submitted/${BID}/kernel_aarch64/latest/raw"
@@ -216,3 +220,4 @@ jobs:
 # QEMU cgroup smoke test (v4): skip apt-get update to avoid slow mirrors.
 # QEMU cgroup smoke test (v5): install qemu recommends so efi-virtio.rom is present.
 # QEMU cgroup smoke test (v6): pids pass via events counter (busybox ash exits on fork EAGAIN).
+# QEMU cgroup smoke test (v7): robust apt install, python zip extraction.
