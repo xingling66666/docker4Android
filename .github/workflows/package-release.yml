@@ -1,0 +1,71 @@
+name: Package module release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (default: v<version from module.prop>)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Build installable zip
+        run: |
+          set -eux
+          python3 - <<'PY'
+          import os, stat, zipfile
+          ver = [l.split('=',1)[1].strip() for l in open('module.prop') if l.startswith('version=')][0]
+          out = f'dist/docker4android-{ver}.zip'
+          os.makedirs('dist', exist_ok=True)
+          files = []
+          for f in ['module.prop','customize.sh','service.sh','control.sh','action.sh','docker-fwd.sh','supported_kmis.txt','copying.txt','LICENSE']:
+              files.append((f, 0o755 if f.endswith('.sh') else 0o644))
+          for d, mode in [('bin', 0o755), ('kmi', 0o644)]:
+              for name in sorted(os.listdir(d)):
+                  p = os.path.join(d, name)
+                  if os.path.isfile(p):
+                      files.append((p, mode))
+          with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+              for name, mode in files:
+                  zi = zipfile.ZipInfo(name)
+                  zi.external_attr = (stat.S_IFREG | mode) << 16
+                  zi.compress_type = zipfile.ZIP_DEFLATED
+                  with open(name, 'rb') as f:
+                      z.writestr(zi, f.read())
+          print(out)
+          PY
+          ls -la dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: docker4android-module
+          path: dist/*.zip
+          if-no-files-found: error
+
+      - name: Publish or update release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          VER=$(sed -n 's/^version=//p' module.prop)
+          TAG="${{ inputs.tag }}"
+          [ -n "$TAG" ] || TAG="v${VER}"
+          ZIP="dist/docker4android-${VER}.zip"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" --clobber
+          else
+            gh release create "$TAG" "$ZIP" --target "$(git rev-parse HEAD)" --title "Docker4Android ${VER}" --notes "Docker4Android ${VER}"
+          fi
