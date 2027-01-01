@@ -61,7 +61,7 @@ docker4android/
 ├── control.sh                      # lkm4ctr 控制（status/load/unload/autoload/checker…）
 ├── action.sh                       # 音量键菜单（切换自动加载）
 ├── docker-fwd.sh                   # ★宿主网络看护（核心）
-├── supported_kmis.txt              # 本包支持的内核 KMI 列表（当前仅 android14-6.1）
+├── supported_kmis.txt              # 本包支持的内核 KMI 列表（共 8 个，见 §六）
 ├── bin/lkm4ctr_checker             # 用户态诊断工具
 ├── kmi/lkm4ctr-<kmi>-arm64.ko      # 预编译的 lkm4ctr 内核模块
 ├── tools/bootstrap-docker-in-distro.sh   # 在 Linux 发行版里一键装好 Docker 配置
@@ -76,7 +76,7 @@ docker4android/
 
 ### 前置条件
 - 手机 **已 root**，推荐 **KernelSU**（Magisk 也可，只要能用 `su`）。
-- 内核为 **arm64 Android GKI**，且 KMI 在 `supported_kmis.txt` 里（本包内置 **android14-6.1**）。
+- 内核为 **arm64 Android GKI**，且 KMI 在 `supported_kmis.txt` 里（本包内置 8 个 KMI，见 §六）。
   - 查自己的 KMI：`adb shell su -c 'uname -r'`，形如 `6.1.138-android14-11-...` → KMI = **android14-6.1**。
 
 ### 步骤
@@ -138,11 +138,22 @@ tail -n 20 /data/adb/docker4android/watchdog.log
 
 ## 六、支持更多内核（KMI）
 
-本包默认只内置了 **android14-6.1** 的 `.ko`。要支持别的 KMI：
+本包已内置以下 8 个 KMI 的 `.ko`（与 `supported_kmis.txt` 一致）：
+
+- `android12-5.10`
+- `android13-5.10`
+- `android13-5.15`
+- `android14-5.15`
+- `android14-6.1`
+- `android15-6.6`
+- `android16-6.12`
+- `android17-6.18`
+
+要支持别的 KMI：
 
 1. 用 lkm4ctr 的 DDK 容器，按你的 KMI 编译出 `lkm4ctr-<kmi>-arm64.ko`；
 2. 放进 `kmi/`；
-3. 在 `supported_kmis.txt` 里加一行 `<kmi>`（如 `android15-6.6`）；
+3. 在 `supported_kmis.txt` 里加一行 `<kmi>`；
 4. 重新 `sh build.sh`（会自动把 `kmi/*.ko` 打进包）。
 
 `control.sh` 会按 `uname -r` 自动识别 KMI 并加载对应文件。
